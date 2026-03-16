@@ -1,0 +1,1 @@
+# MEG Seizure Explorer app
