@@ -29,7 +29,8 @@ The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is a
 - **Raw traces:** Multichannel raw for the selected (suspicious) window.
 - **Spectral:** Mean PSD for the selected window.
 - **Time–frequency:** Spectrogram for the selected window (mean over first MEG mag channels).
-- **Topomap:** Theta (4–8 Hz) band power topomap for the selected window when sensor positions are available; otherwise a short message.
+- **Topomap:** Interactive Plotly topomap of theta (4–8 Hz) band power (hover, zoom, pan) with color bar and log-scaled power for contrast; otherwise a short message when positions are missing.
+- **Spatial dynamics:** Interactive Plotly **sensor-space** map with a time slider inside the selected window; **log₁₀ RMS** scaling and window-wide percentile limits for contrast. Hover/zoom/pan like the Topomap tab. Skipped when positions or layout are unavailable.
 - **Embedding:** 2D PCA of windows colored by score; red = suspicious, blue = comparison.
 
 ## Project layout
@@ -57,6 +58,6 @@ This creates synthetic FIFs under `data/meg_data/St-Luke_MEGrawdata/` and option
 ## Scope
 
 - FIF loading, metadata, sliding windows, per-window features (RMS, variance, kurtosis, line length), suspiciousness score and ranking
-- Comparison workflow (suspicious vs baseline), raw traces, PSD, time–frequency spectrogram, MEG band-power topomap (when sensor layout exists), 2D PCA embedding
+- Comparison workflow (suspicious vs baseline), raw traces, PSD, time–frequency spectrogram, MEG band-power topomap (when sensor layout exists), time-scrubbable sensor-space spatial map (when layout exists), 2D PCA embedding
 - Export: full feature table CSV, selected-window summary CSV, optional PNG export of PSD/embedding (with kaleido)
 - No EDF support, no source localization, no seizure detection or classification

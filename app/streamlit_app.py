@@ -1,7 +1,7 @@
 """
 MEG Seizure Explorer — seizure-focused MEG exploratory tool.
 Load FIF or demo data, sliding windows, heuristic features, ranking,
-comparison workflow, time–frequency, topomap, and export.
+comparison workflow, time–frequency, topomap, spatial dynamics, and export.
 """
 
 import sys
@@ -30,9 +30,14 @@ from src.plots import (
     plot_embedding,
     plot_spectrogram,
     compute_topomap_data,
-    plot_topomap_matplotlib,
+    plot_topomap_plotly,
+    compute_spatial_frame_values,
+    spatial_topomap_value_limits,
 )
 from src.methods import METHODS_SECTION
+
+# Passed explicitly so Streamlit does not route Plotly options through deprecated **kwargs.
+_PLOTLY_CONFIG = {"displayModeBar": True, "scrollZoom": True, "responsive": True}
 
 
 def _get_raw_and_name():
@@ -157,13 +162,14 @@ end_c = min(end_c, max_t)
 meta = get_metadata(raw, filename=name)
 
 # ----- Tabs -----
-tab_overview, tab_compare, tab_raw, tab_spectral, tab_tf, tab_topomap, tab_embed = st.tabs([
+tab_overview, tab_compare, tab_raw, tab_spectral, tab_tf, tab_topomap, tab_spatial, tab_embed = st.tabs([
     "Overview",
     "Compare windows",
     "Raw traces",
     "Spectral",
     "Time–frequency",
     "Topomap",
+    "Spatial dynamics",
     "Embedding",
 ])
 
@@ -219,9 +225,9 @@ with tab_compare:
         times_a = raw_seg_a.times
         ch_a = raw_seg_a.ch_names[:max_chs_traces]
         fig_a = plot_raw_window(data_a, times_a, ch_a, title="Raw", max_chs=max_chs_traces)
-        st.plotly_chart(fig_a, width="stretch")
+        st.plotly_chart(fig_a, width="stretch", config=_PLOTLY_CONFIG)
         fig_psd_a = plot_psd(raw, start_s, end_s, fmin=1.0, fmax=80.0, title="PSD")
-        st.plotly_chart(fig_psd_a, width="stretch")
+        st.plotly_chart(fig_psd_a, width="stretch", config=_PLOTLY_CONFIG)
         r = scored_df[scored_df["window_idx"] == selected_idx].iloc[0]
         st.markdown(f"Score: **{r['score']:.4f}** · RMS: {r['rms']:.4f} · Var: {r['variance']:.6f} · Kurt: {r['kurtosis']:.4f} · LL: {r['line_length']:.2f}")
     with col_b:
@@ -231,9 +237,9 @@ with tab_compare:
         times_b = raw_seg_b.times
         ch_b = raw_seg_b.ch_names[:max_chs_traces]
         fig_b = plot_raw_window(data_b, times_b, ch_b, title="Raw", max_chs=max_chs_traces)
-        st.plotly_chart(fig_b, width="stretch")
+        st.plotly_chart(fig_b, width="stretch", config=_PLOTLY_CONFIG)
         fig_psd_b = plot_psd(raw, start_c, end_c, fmin=1.0, fmax=80.0, title="PSD")
-        st.plotly_chart(fig_psd_b, width="stretch")
+        st.plotly_chart(fig_psd_b, width="stretch", config=_PLOTLY_CONFIG)
         r = scored_df[scored_df["window_idx"] == comparison_idx].iloc[0]
         st.markdown(f"Score: **{r['score']:.4f}** · RMS: {r['rms']:.4f} · Var: {r['variance']:.6f} · Kurt: {r['kurtosis']:.4f} · LL: {r['line_length']:.2f}")
 
@@ -245,13 +251,13 @@ with tab_raw:
     times_seg = raw_seg.times
     ch_names = raw_seg.ch_names[:max_chs_traces]
     fig = plot_raw_window(data_seg, times_seg, ch_names, title="", max_chs=max_chs_traces)
-    st.plotly_chart(fig, width="stretch")
+    st.plotly_chart(fig, width="stretch", config=_PLOTLY_CONFIG)
 
 # ----- Spectral -----
 with tab_spectral:
     st.subheader(f"PSD — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
     fig_psd = plot_psd(raw, start_s, end_s, fmin=1.0, fmax=80.0, title="Mean PSD")
-    st.plotly_chart(fig_psd, width="stretch")
+    st.plotly_chart(fig_psd, width="stretch", config=_PLOTLY_CONFIG)
 
 # ----- Time–frequency -----
 with tab_tf:
@@ -262,36 +268,183 @@ with tab_tf:
     except Exception:
         ch_indices = [0]
     fig_tf = plot_spectrogram(raw, start_s, end_s, ch_indices=ch_indices, fmin=2.0, fmax=40.0, title="Spectrogram (mean over first MEG mag channels)")
-    st.plotly_chart(fig_tf, width="stretch")
+    st.plotly_chart(fig_tf, width="stretch", config=_PLOTLY_CONFIG)
 
 # ----- Topomap -----
 with tab_topomap:
     st.subheader(f"Topographic summary — window {selected_idx}")
+    st.caption(
+        "Interactive Plotly map: **hover** sensors for channel name and power, **scroll** to zoom, **drag** to pan, "
+        "**double-click** to reset. Colors use **log₁₀** of mean theta-band PSD (T²/Hz) for readable contrast."
+    )
     if meta.get("sensor_locations_present"):
-        data_topo, pos_topo, _ = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="mag")
-        if data_topo is not None and pos_topo is not None:
-            fig_topo = plot_topomap_matplotlib(data_topo, pos_topo, title="Theta (4–8 Hz) band power")
-            st.pyplot(fig_topo)
-            import matplotlib.pyplot as plt
-            plt.close(fig_topo)
+        data_topo, pos_topo, names_topo = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="mag")
+        if data_topo is not None and pos_topo is not None and names_topo:
+            fig_topo = plot_topomap_plotly(
+                data_topo,
+                pos_topo,
+                names_topo,
+                title="Theta (4–8 Hz) band power — magnetometers",
+            )
+            st.plotly_chart(fig_topo, width="stretch", config=_PLOTLY_CONFIG)
         else:
-            data_topo, pos_topo, _ = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="grad")
-            if data_topo is not None and pos_topo is not None:
-                fig_topo = plot_topomap_matplotlib(data_topo, pos_topo, title="Theta (4–8 Hz) band power (grad)")
-                st.pyplot(fig_topo)
-                import matplotlib.pyplot as plt
-                plt.close(fig_topo)
+            data_topo, pos_topo, names_topo = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="grad")
+            if data_topo is not None and pos_topo is not None and names_topo:
+                fig_topo = plot_topomap_plotly(
+                    data_topo,
+                    pos_topo,
+                    names_topo,
+                    title="Theta (4–8 Hz) band power — gradiometers",
+                )
+                st.plotly_chart(fig_topo, width="stretch", config=_PLOTLY_CONFIG)
             else:
                 st.info("Could not build sensor layout for topomap (missing or incompatible channel positions).")
     else:
         st.info("Sensor locations not available for this recording; topomap skipped.")
+
+# ----- Spatial dynamics (time-scrubbable sensor-space heatmap) -----
+with tab_spatial:
+    st.subheader(f"Spatial activity over time — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
+    st.caption(
+        "Interactive Plotly map (hover, zoom, pan). **Sensor-space** field strength from a short time slice; colors use **log₁₀ RMS** for contrast. "
+        "Not a cortical source image."
+    )
+    with st.expander("Assumptions & limitations", expanded=False):
+        st.markdown(
+            """
+- **Sensor space:** Values are derived from MEG sensors on the helmet and interpolated to a 2D scalp map. They reflect **measured magnetic field patterns**, not estimated neural current inside the brain.
+- **No source localization:** There is no forward/inverse model; do not interpret patches as “activity in” a brain region.
+- **Scaling:** The color bar uses **log₁₀(RMS)** with limits from the **5th–95th percentile** of log-values sampled across the **selected window**, so the map has usable contrast while you drag the time slider.
+- **Metadata:** Files without sensor positions, or channel names/layouts that do not match a known MEG layout, cannot produce this view.
+            """
+        )
+
+    win_dur = end_s - start_s
+    sfreq = raw.info["sfreq"]
+    n_mag = len(mne.pick_types(raw.info, meg="mag", exclude=[]))
+    n_grad = len(mne.pick_types(raw.info, meg="grad", exclude=[]))
+    if not meta.get("sensor_locations_present"):
+        st.info(
+            "Sensor locations are not available for this recording (no digitization / channel positions in the file). "
+            "Spatial dynamics cannot be shown. Use a full FIF with head geometry and MEG channel layout, or another recording."
+        )
+    elif n_mag == 0 and n_grad == 0:
+        st.info("No MEG magnetometer or gradiometer channels found; spatial map skipped.")
+    else:
+        default_type = "mag" if n_mag > 0 else "grad"
+        type_options = []
+        if n_mag > 0:
+            type_options.append("mag")
+        if n_grad > 0:
+            type_options.append("grad")
+        ch_type_sp = st.radio(
+            "MEG channel type",
+            options=type_options,
+            index=type_options.index(default_type),
+            horizontal=True,
+            key="spatial_ch_type",
+        )
+        metric_label = st.selectbox(
+            "Activity in each short frame",
+            ["RMS (broadband)", "Band-limited RMS (1–40 Hz)"],
+            key="spatial_metric",
+        )
+        metric_key = "rms" if metric_label.startswith("RMS (broadband)") else "band_rms"
+        band_sp = (1.0, 40.0)
+        frame_ms_choice = st.select_slider(
+            "Frame length (analysis window around the time handle)",
+            options=[50, 100, 200, 500],
+            value=100,
+            key="spatial_frame_ms",
+        )
+        frame_sec = frame_ms_choice / 1000.0
+        min_half = max(2.0 / sfreq, 1e-4)
+        if frame_sec >= win_dur:
+            frame_sec = max(min_half * 4, win_dur * 0.25)
+            st.caption(
+                f"The selected analysis window is shorter than the requested frame; using **{frame_sec * 1000:.0f} ms** frames instead."
+            )
+        frame_sec = min(frame_sec, max(win_dur - 2 * min_half, min_half * 4))
+
+        t_lo = start_s + frame_sec / 2.0
+        t_hi = end_s - frame_sec / 2.0
+        if t_hi <= t_lo:
+            t_center = (start_s + end_s) / 2.0
+            st.caption(
+                "Window is very short relative to the frame length; the map uses a single centered time (drag has no effect)."
+            )
+            t_center_val = t_center
+        else:
+            step = max(0.01, win_dur / 200.0)
+            mid = (t_lo + t_hi) / 2.0
+            t_center_val = st.slider(
+                "Time (s) within the selected window — drag to see spatial pattern evolve",
+                min_value=float(t_lo),
+                max_value=float(t_hi),
+                value=float(mid),
+                step=float(step),
+                key="spatial_time_slider",
+            )
+
+        zmin_l, zmax_l = spatial_topomap_value_limits(
+            raw,
+            start_s,
+            end_s,
+            frame_sec,
+            ch_type=ch_type_sp,
+            metric=metric_key,
+            band=band_sp,
+            in_log_space=True,
+        )
+        d_sp, pos_sp, names_sp = compute_spatial_frame_values(
+            raw,
+            t_center_val,
+            frame_sec,
+            ch_type=ch_type_sp,
+            metric=metric_key,
+            band=band_sp,
+        )
+        if d_sp is None or pos_sp is None or not names_sp:
+            st.warning(
+                "Could not build a spatial map for this recording. "
+                "Common causes: channel names do not match the expected MEG layout, or positions are missing for the chosen channel type. "
+                "Fully processed clinical FIFs with standard Neuromag/Elekta naming usually work."
+            )
+        else:
+            title_sp = (
+                f"Field RMS · t = {t_center_val:.2f} s ± {0.5 * frame_sec * 1000:.0f} ms"
+            )
+            zlim_sp = (
+                (zmin_l, zmax_l) if zmin_l is not None and zmax_l is not None else None
+            )
+            cbar_sp = (
+                "log₁₀ RMS<br>(T)"
+                if metric_key == "rms"
+                else "log₁₀ band RMS<br>(T), 1–40 Hz"
+            )
+            fig_sp = plot_topomap_plotly(
+                d_sp,
+                pos_sp,
+                names_sp,
+                title=title_sp,
+                use_log10=True,
+                zlim_plot=zlim_sp,
+                cbar_title=cbar_sp,
+                value_mode="rms",
+                grid_res=256,
+            )
+            st.plotly_chart(fig_sp, width="stretch", config=_PLOTLY_CONFIG)
+            st.caption(
+                f"Window **{start_s:.2f}–{end_s:.2f} s** · Frame **{frame_sec * 1000:.0f} ms** · "
+                f"Color limits: **5th–95th percentile** of log₁₀(RMS) over time samples in this window. Double-click plot to reset zoom."
+            )
 
 # ----- Embedding -----
 with tab_embed:
     st.subheader("2D embedding (PCA)")
     st.caption("Points colored by suspiciousness. Red = suspicious window, blue = comparison. Set both in the sidebar.")
     fig_emb = plot_embedding(embedding_df, score_col="score", selected_idx=selected_idx, comparison_idx=comparison_idx)
-    st.plotly_chart(fig_emb, width="stretch")
+    st.plotly_chart(fig_emb, width="stretch", config=_PLOTLY_CONFIG)
     st.dataframe(
         embedding_df[["window_idx", "rank", "score", "pc1", "pc2"]].head(25).round(4),
         width="stretch",

@@ -14,9 +14,13 @@ For each window we compute four heuristic features (averaged across channels):
 **Suspiciousness score**  
 Each feature is z-scored across all windows. The suspiciousness score is the **mean of these z-scores**. Higher score means the window is relatively high in RMS, variance, kurtosis, and line length. Windows are ranked by this score (rank 1 = highest score). This is exploratory only: it does not detect seizures and is not validated for clinical use.
 
+**Spatial dynamics tab**  
+Shows an **interactive** (Plotly) interpolated sensor-space map for a short time slice within the selected window. Drag the **time slider** to move the slice through the window. Activity is **broadband RMS** or **band-pass (1–40 Hz) RMS** per sensor; the color scale uses **log₁₀(RMS)** with limits from percentiles of log-values sampled across the window (for usable contrast). This is **not** cortical source imaging.
+
 **Limitations**  
 - No seizure detection or classification; the score is a heuristic ranking.  
 - Single recording per session; no cross-subject comparison.  
 - No source localization or connectivity.  
+- Spatial maps require MEG sensor positions and a layout MNE can match; they are **sensor-space fields**, not brain activity maps.  
 - Suitable for exploratory inspection and comparison of candidate vs baseline windows.
 """

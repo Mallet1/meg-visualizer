@@ -1,4 +1,4 @@
-"""Plotting helpers: raw traces, PSD, embedding, spectrogram, topomap."""
+"""Plotting helpers: raw traces, PSD, embedding, spectrogram, topomap, spatial frames."""
 
 import numpy as np
 import pandas as pd
@@ -228,17 +228,196 @@ def compute_topomap_data(
     ch_names = raw_seg.ch_names
     pos = []
     data = []
+    names_plotted = []
     for i, ch in enumerate(ch_names):
         if ch in layout.names:
             idx = layout.names.index(ch)
             pos.append(layout.pos[idx])
             data.append(power[i])
+            names_plotted.append(ch)
     if len(data) == 0:
         return None, None, None
-    return np.array(data), np.array(pos), ch_names
+    return np.array(data), np.array(pos), names_plotted
 
 
-def plot_topomap_matplotlib(data_1d: np.ndarray, pos_2d: np.ndarray, title: str = "Band power"):
+def plot_topomap_plotly(
+    data_1d: np.ndarray,
+    pos_2d: np.ndarray,
+    ch_names: list,
+    title: str = "Band power",
+    *,
+    use_log10: bool = True,
+    grid_res: int = 256,
+    zlim_plot: tuple = None,
+    cbar_title: str = None,
+    value_mode: str = "psd",
+) -> go.Figure:
+    """
+    Interactive sensor-space topomap: smooth interpolated surface + sensor markers with hover.
+
+    value_mode:
+      - ``psd``: band power density (T²/Hz) hover labels
+      - ``rms``: RMS field amplitude (T) hover labels
+
+    zlim_plot: optional (zmin, zmax) in the same units as the plotted colors (log₁₀ domain if use_log10).
+    If None, limits use the 5th–95th percentile of the current frame's plotted values.
+    """
+    from scipy.interpolate import griddata
+
+    pos = np.asarray(pos_2d, dtype=np.float64)
+    if pos.ndim == 2 and pos.shape[1] > 2:
+        pos = pos[:, :2]
+    raw_vals = np.asarray(data_1d, dtype=np.float64)
+    if use_log10:
+        plot_vals = np.log10(np.maximum(raw_vals, 1e-30))
+        if cbar_title is None:
+            cbar_title = (
+                "log₁₀ RMS<br>(T)" if value_mode == "rms" else "log₁₀ power<br>(T²/Hz)"
+            )
+    else:
+        plot_vals = raw_vals
+        if cbar_title is None:
+            cbar_title = "RMS (T)" if value_mode == "rms" else "Mean power<br>(T²/Hz)"
+
+    span = max(float(np.ptp(pos[:, 0])), float(np.ptp(pos[:, 1])), 1e-6)
+    pad = 0.12 * span
+    x_min, x_max = pos[:, 0].min() - pad, pos[:, 0].max() + pad
+    y_min, y_max = pos[:, 1].min() - pad, pos[:, 1].max() + pad
+    xi = np.linspace(x_min, x_max, grid_res)
+    yi = np.linspace(y_min, y_max, grid_res)
+    Xi, Yi = np.meshgrid(xi, yi)
+
+    Zi = griddata((pos[:, 0], pos[:, 1]), plot_vals, (Xi, Yi), method="cubic", fill_value=np.nan)
+    if np.sum(np.isfinite(Zi)) < 0.3 * Zi.size:
+        Zi = griddata((pos[:, 0], pos[:, 1]), plot_vals, (Xi, Yi), method="linear", fill_value=np.nan)
+
+    cx, cy = np.mean(pos[:, 0]), np.mean(pos[:, 1])
+    R = float(np.max(np.hypot(pos[:, 0] - cx, pos[:, 1] - cy)) * 1.08)
+    if R < 1e-9:
+        R = 1.0
+    mask_out = (Xi - cx) ** 2 + (Yi - cy) ** 2 > R**2
+    Zi = np.where(mask_out, np.nan, Zi)
+
+    if zlim_plot is not None and len(zlim_plot) == 2:
+        zmin, zmax = float(zlim_plot[0]), float(zlim_plot[1])
+        if not np.isfinite(zmin) or not np.isfinite(zmax) or zmax <= zmin:
+            zlim_plot = None
+    if zlim_plot is None:
+        zmin = float(np.nanpercentile(plot_vals, 5))
+        zmax = float(np.nanpercentile(plot_vals, 95))
+        if not np.isfinite(zmin) or not np.isfinite(zmax) or zmax <= zmin:
+            zmin, zmax = float(np.nanmin(plot_vals)), float(np.nanmax(plot_vals))
+            if zmax <= zmin:
+                zmax = zmin + 1e-6
+
+    if value_mode == "rms":
+        hover_linear = "RMS: %{customdata[0]:.3e} T"
+    else:
+        hover_linear = "Linear power: %{customdata[0]:.3e} T²/Hz"
+    hover_log = "log₁₀: %{customdata[1]:.3f}<br>" if use_log10 else ""
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Contour(
+            x=xi,
+            y=yi,
+            z=Zi,
+            colorscale="Viridis",
+            zmin=zmin,
+            zmax=zmax,
+            contours=dict(showlines=False, coloring="fill"),
+            colorbar=dict(
+                title=dict(text=cbar_title, side="right"),
+                thickness=18,
+                len=0.75,
+                y=0.5,
+                yanchor="middle",
+            ),
+            hovertemplate="x: %{x:.3f}<br>y: %{y:.3f}<br>z: %{z:.3f}<extra></extra>",
+            name="interpolated",
+        )
+    )
+
+    theta_h = np.linspace(0, 2 * np.pi, 160)
+    fig.add_trace(
+        go.Scatter(
+            x=cx + R * np.cos(theta_h),
+            y=cy + R * np.sin(theta_h),
+            mode="lines",
+            line=dict(color="rgba(30,30,30,0.95)", width=2.5),
+            hoverinfo="skip",
+            showlegend=False,
+            name="head_outline",
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=pos[:, 0],
+            y=pos[:, 1],
+            mode="markers",
+            marker=dict(
+                size=10,
+                color=plot_vals,
+                colorscale="Viridis",
+                cmin=zmin,
+                cmax=zmax,
+                line=dict(width=1.5, color="white"),
+                symbol="circle",
+            ),
+            text=list(ch_names),
+            customdata=np.column_stack([raw_vals, plot_vals]),
+            hovertemplate=(
+                "<b>%{text}</b><br>" + hover_linear + "<br>" + hover_log + "<extra></extra>"
+            ),
+            name="sensors",
+        )
+    )
+
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=14), y=0.98, x=0.5, xanchor="center", yanchor="top"),
+        xaxis=dict(
+            scaleanchor="y",
+            scaleratio=1,
+            constrain="domain",
+            showgrid=False,
+            zeroline=False,
+            showticklabels=False,
+            title="",
+            range=[x_min - 0.02 * (x_max - x_min), x_max + 0.02 * (x_max - x_min)],
+        ),
+        yaxis=dict(
+            showgrid=False,
+            zeroline=False,
+            showticklabels=False,
+            title="",
+            range=[y_min - 0.02 * (y_max - y_min), y_max + 0.02 * (y_max - y_min)],
+        ),
+        height=580,
+        width=600,
+        margin=dict(l=52, r=88, t=92, b=52),
+        dragmode="zoom",
+        hovermode="closest",
+        showlegend=False,
+        paper_bgcolor="white",
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_topomap_matplotlib(
+    data_1d: np.ndarray,
+    pos_2d: np.ndarray,
+    title: str = "Band power",
+    *,
+    ch_type: str = "mag",
+    vlim: tuple = None,
+    cmap: str = "viridis",
+    contours: int = 6,
+    colorbar: bool = True,
+    cbar_label: str = "",
+):
     """
     Plot topomap using MNE (matplotlib). Returns matplotlib Figure.
     Caller can use st.pyplot(fig).
@@ -247,8 +426,145 @@ def plot_topomap_matplotlib(data_1d: np.ndarray, pos_2d: np.ndarray, title: str 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from mne.viz import plot_topomap
-    fig, ax = plt.subplots(figsize=(4, 3.5))
-    plot_topomap(data_1d, pos_2d, names=None, show=False, axes=ax, contours=0)
-    ax.set_title(title, fontsize=11)
+
+    pos_plot = np.asarray(pos_2d, dtype=np.float64)
+    if pos_plot.ndim == 2 and pos_plot.shape[1] > 2:
+        pos_plot = pos_plot[:, :2]
+
+    fig, ax = plt.subplots(figsize=(5.2, 4.5))
+    vlim_arg = vlim if vlim is not None else (None, None)
+    out = plot_topomap(
+        data_1d,
+        pos_plot,
+        ch_type=ch_type,
+        names=None,
+        show=False,
+        sensors=True,
+        axes=ax,
+        contours=contours,
+        cmap=cmap,
+        vlim=vlim_arg,
+    )
+    im = out[0] if isinstance(out, tuple) else out
+    ax.set_title(title, fontsize=12, pad=10)
+    if colorbar and im is not None:
+        cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.08)
+        if cbar_label:
+            cbar.set_label(cbar_label, fontsize=10)
     plt.tight_layout()
     return fig
+
+
+def compute_spatial_frame_values(
+    raw: "mne.io.Raw",
+    t_center: float,
+    frame_sec: float,
+    ch_type: str = "mag",
+    metric: str = "rms",
+    band: tuple = (1.0, 40.0),
+) -> tuple:
+    """
+    Per-sensor scalar activity for a short slice around t_center (sensor-space topomap).
+
+    metric:
+      - 'rms': broadband RMS amplitude in the frame
+      - 'band_rms': band-pass filter then RMS in the frame (band = fmin, fmax Hz)
+
+    Returns (values_1d, pos_2d, ch_names) or (None, None, None) if layout/data unavailable.
+    """
+    if frame_sec <= 0:
+        return None, None, None
+    half = frame_sec / 2.0
+    t0 = max(float(raw.times[0]), t_center - half)
+    t1 = min(float(raw.times[-1]), t_center + half)
+    if t1 - t0 < 1.0 / raw.info["sfreq"]:
+        return None, None, None
+
+    try:
+        layout = mne.find_layout(raw.info, ch_type=ch_type)
+        if layout is None:
+            return None, None, None
+    except Exception:
+        return None, None, None
+
+    picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
+    if len(picks) == 0:
+        return None, None, None
+
+    raw_seg = raw.copy().crop(tmin=t0, tmax=t1)
+    raw_seg.pick(picks)
+    raw_seg.load_data()
+    data = raw_seg.get_data()
+    if data.shape[1] < 2:
+        return None, None, None
+
+    if metric == "band_rms":
+        raw_seg.filter(
+            l_freq=band[0],
+            h_freq=min(band[1], raw_seg.info["sfreq"] / 2.0 - 1.0),
+            fir_design="firwin",
+            verbose=False,
+        )
+        data = raw_seg.get_data()
+
+    vals = np.sqrt(np.mean(np.asarray(data, dtype=np.float64) ** 2, axis=1))
+    ch_names = raw_seg.ch_names
+    pos_list = []
+    val_list = []
+    names_plotted = []
+    for i, ch in enumerate(ch_names):
+        if ch in layout.names:
+            idx = layout.names.index(ch)
+            pos_list.append(layout.pos[idx])
+            val_list.append(vals[i])
+            names_plotted.append(ch)
+    if len(val_list) == 0:
+        return None, None, None
+    return np.array(val_list, dtype=np.float64), np.array(pos_list), names_plotted
+
+
+def spatial_topomap_value_limits(
+    raw: "mne.io.Raw",
+    win_start: float,
+    win_end: float,
+    frame_sec: float,
+    ch_type: str = "mag",
+    metric: str = "rms",
+    band: tuple = (1.0, 40.0),
+    n_samples: int = 24,
+    in_log_space: bool = False,
+) -> tuple:
+    """
+    Robust color limits across the selected window (samples many time frames).
+
+    If in_log_space is False: returns (vmin, vmax) in **linear** RMS (or band RMS) units.
+    If in_log_space is True: returns (zmin, zmax) in **log₁₀(linear)** units for Plotly maps.
+    Returns (None, None) if no valid frames.
+    """
+    margin = frame_sec / 2.0 + 1.0 / raw.info["sfreq"]
+    lo = win_start + margin
+    hi = win_end - margin
+    if hi <= lo:
+        centers = np.array([(win_start + win_end) / 2.0])
+    else:
+        centers = np.linspace(lo, hi, min(n_samples, max(3, int((hi - lo) * raw.info["sfreq"] / 50))))
+
+    collected = []
+    for tc in centers:
+        d, _, _ = compute_spatial_frame_values(
+            raw, float(tc), frame_sec, ch_type=ch_type, metric=metric, band=band
+        )
+        if d is not None and d.size:
+            collected.append(d)
+    if not collected:
+        return None, None
+    flat = np.concatenate(collected)
+    if in_log_space:
+        flat = np.log10(np.maximum(flat.astype(np.float64), 1e-30))
+    vmin = float(np.percentile(flat, 5))
+    vmax = float(np.percentile(flat, 95))
+    if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+        vmin, vmax = float(np.min(flat)), float(np.max(flat))
+        if vmax <= vmin:
+            vmax = vmin + 1e-6
+    return vmin, vmax
