@@ -21,7 +21,7 @@ def load_fif(path: str) -> Tuple[Optional["mne.io.Raw"], Optional[str]]:
 
     try:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning, module="mne")
+            warnings.simplefilter("ignore", RuntimeWarning)
             raw = mne.io.read_raw_fif(path, preload=True, verbose=False)
     except Exception as e:
         return None, f"Failed to load FIF: {e!s}"
