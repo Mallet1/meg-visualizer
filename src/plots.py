@@ -1,4 +1,6 @@
-"""Plotting helpers: raw traces, PSD, embedding, spectrogram, topomap, spatial frames."""
+"""Plotting helpers: raw traces, PSD, embedding, spectrogram, topomap, 3D sensors, spatial frames."""
+
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -11,6 +13,7 @@ try:
 except ImportError:
     spectrogram = None
 
+from src.spatial_prep import prepare_spatial_source
 
 def plot_raw_window(
     data: np.ndarray,
@@ -240,6 +243,129 @@ def compute_topomap_data(
     return np.array(data), np.array(pos), names_plotted
 
 
+def compute_sensor_activity_3d(
+    raw: "mne.io.Raw",
+    start: float,
+    end: float,
+    band: tuple = (4.0, 8.0),
+    ch_type: str = "mag",
+) -> tuple:
+    """
+    Band-limited PSD per sensor (same as 2D topomap) with 3D positions from the FIF.
+
+    Positions are coil locations in **meters** in the head-related coordinate frame
+    stored in the file (typical Neuromag/Elekta FIF). This is a **sensor helmet**, not
+    a cortical mesh.
+
+    Returns (power_1d, pos_xyz (n, 3), names) or (None, None, None).
+    """
+    try:
+        layout = mne.find_layout(raw.info, ch_type=ch_type)
+        if layout is None:
+            return None, None, None
+    except Exception:
+        return None, None, None
+    picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
+    if len(picks) == 0:
+        return None, None, None
+    raw_seg = raw.copy().crop(tmin=start, tmax=end)
+    raw_seg.pick(picks)
+    psd = raw_seg.compute_psd(fmin=band[0], fmax=band[1], verbose=False)
+    power = np.mean(psd.get_data(), axis=1)
+    ch_names = raw_seg.ch_names
+    pts = []
+    vals = []
+    names_out = []
+    for i, ch in enumerate(ch_names):
+        if ch not in layout.names:
+            continue
+        try:
+            idx_full = raw.ch_names.index(ch)
+        except ValueError:
+            continue
+        loc = raw.info["chs"][idx_full]["loc"]
+        if loc is None or not np.all(np.isfinite(loc[:3])):
+            continue
+        pts.append(loc[:3])
+        vals.append(power[i])
+        names_out.append(ch)
+    if len(vals) == 0:
+        return None, None, None
+    return np.array(vals, dtype=np.float64), np.array(pts, dtype=np.float64), names_out
+
+
+def plot_sensors_3d_plotly(
+    power: np.ndarray,
+    pos_xyz: np.ndarray,
+    ch_names: list,
+    title: str = "MEG sensors (3D)",
+    *,
+    use_log10: bool = True,
+) -> go.Figure:
+    """Interactive 3D scatter: sensor positions colored by band power."""
+    raw_vals = np.asarray(power, dtype=np.float64)
+    pos = np.asarray(pos_xyz, dtype=np.float64)
+    if pos.shape[0] != len(raw_vals) or pos.shape[1] != 3:
+        raise ValueError("pos_xyz must be (n, 3) matching power length")
+
+    if use_log10:
+        plot_vals = np.log10(np.maximum(raw_vals, 1e-30))
+        cbar_title = "log₁₀ power<br>(T²/Hz)"
+    else:
+        plot_vals = raw_vals
+        cbar_title = "Power (T²/Hz)"
+
+    zmin = float(np.percentile(plot_vals, 5))
+    zmax = float(np.percentile(plot_vals, 95))
+    if zmax <= zmin:
+        zmin, zmax = float(plot_vals.min()), float(plot_vals.max())
+        if zmax <= zmin:
+            zmax = zmin + 1e-6
+
+    fig = go.Figure(
+        data=[
+            go.Scatter3d(
+                x=pos[:, 0],
+                y=pos[:, 1],
+                z=pos[:, 2],
+                mode="markers",
+                marker=dict(
+                    size=7,
+                    color=plot_vals,
+                    colorscale="Viridis",
+                    cmin=zmin,
+                    cmax=zmax,
+                    colorbar=dict(title=dict(text=cbar_title), len=0.7, y=0.5),
+                    line=dict(width=1, color="rgba(255,255,255,0.85)"),
+                ),
+                text=list(ch_names),
+                customdata=np.column_stack([raw_vals, plot_vals]),
+                hovertemplate=(
+                    "<b>%{text}</b><br>"
+                    "power: %{customdata[0]:.3e} T²/Hz<br>"
+                    + ("log₁₀: %{customdata[1]:.3f}<br>" if use_log10 else "")
+                    + "<extra></extra>"
+                ),
+                name="sensors",
+            )
+        ]
+    )
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=14), y=0.97, x=0.5, xanchor="center"),
+        scene=dict(
+            xaxis=dict(title="x (m)", backgroundcolor="rgb(248,248,248)", gridcolor="lightgray"),
+            yaxis=dict(title="y (m)", backgroundcolor="rgb(248,248,248)", gridcolor="lightgray"),
+            zaxis=dict(title="z (m)", backgroundcolor="rgb(248,248,248)", gridcolor="lightgray"),
+            aspectmode="data",
+            camera=dict(eye=dict(x=1.45, y=1.45, z=1.1)),
+        ),
+        height=640,
+        margin=dict(l=0, r=0, t=72, b=0),
+        paper_bgcolor="white",
+    )
+    return fig
+
+
 def plot_topomap_plotly(
     data_1d: np.ndarray,
     pos_2d: np.ndarray,
@@ -455,116 +581,6 @@ def plot_topomap_matplotlib(
     return fig
 
 
-def compute_spatial_frame_values(
-    raw: "mne.io.Raw",
-    t_center: float,
-    frame_sec: float,
-    ch_type: str = "mag",
-    metric: str = "rms",
-    band: tuple = (1.0, 40.0),
-) -> tuple:
-    """
-    Per-sensor scalar activity for a short slice around t_center (sensor-space topomap).
-
-    metric:
-      - 'rms': broadband RMS amplitude in the frame
-      - 'band_rms': band-pass filter then RMS in the frame (band = fmin, fmax Hz)
-
-    Returns (values_1d, pos_2d, ch_names) or (None, None, None) if layout/data unavailable.
-    """
-    if frame_sec <= 0:
-        return None, None, None
-    half = frame_sec / 2.0
-    t0 = max(float(raw.times[0]), t_center - half)
-    t1 = min(float(raw.times[-1]), t_center + half)
-    if t1 - t0 < 1.0 / raw.info["sfreq"]:
-        return None, None, None
-
-    try:
-        layout = mne.find_layout(raw.info, ch_type=ch_type)
-        if layout is None:
-            return None, None, None
-    except Exception:
-        return None, None, None
-
-    picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
-    if len(picks) == 0:
-        return None, None, None
-
-    raw_seg = raw.copy().crop(tmin=t0, tmax=t1)
-    raw_seg.pick(picks)
-    raw_seg.load_data()
-    data = raw_seg.get_data()
-    if data.shape[1] < 2:
-        return None, None, None
-
-    if metric == "band_rms":
-        raw_seg.filter(
-            l_freq=band[0],
-            h_freq=min(band[1], raw_seg.info["sfreq"] / 2.0 - 1.0),
-            fir_design="firwin",
-            verbose=False,
-        )
-        data = raw_seg.get_data()
-
-    vals = np.sqrt(np.mean(np.asarray(data, dtype=np.float64) ** 2, axis=1))
-    ch_names = raw_seg.ch_names
-    pos_list = []
-    val_list = []
-    names_plotted = []
-    for i, ch in enumerate(ch_names):
-        if ch in layout.names:
-            idx = layout.names.index(ch)
-            pos_list.append(layout.pos[idx])
-            val_list.append(vals[i])
-            names_plotted.append(ch)
-    if len(val_list) == 0:
-        return None, None, None
-    return np.array(val_list, dtype=np.float64), np.array(pos_list), names_plotted
-
-
-def spatial_topomap_value_limits(
-    raw: "mne.io.Raw",
-    win_start: float,
-    win_end: float,
-    frame_sec: float,
-    ch_type: str = "mag",
-    metric: str = "rms",
-    band: tuple = (1.0, 40.0),
-    n_samples: int = 24,
-    in_log_space: bool = False,
-) -> tuple:
-    """
-    Robust color limits across the selected window (samples many time frames).
-
-    If in_log_space is False: returns (vmin, vmax) in **linear** RMS (or band RMS) units.
-    If in_log_space is True: returns (zmin, zmax) in **log₁₀(linear)** units for Plotly maps.
-    Returns (None, None) if no valid frames.
-    """
-    margin = frame_sec / 2.0 + 1.0 / raw.info["sfreq"]
-    lo = win_start + margin
-    hi = win_end - margin
-    if hi <= lo:
-        centers = np.array([(win_start + win_end) / 2.0])
-    else:
-        centers = np.linspace(lo, hi, min(n_samples, max(3, int((hi - lo) * raw.info["sfreq"] / 50))))
-
-    collected = []
-    for tc in centers:
-        d, _, _ = compute_spatial_frame_values(
-            raw, float(tc), frame_sec, ch_type=ch_type, metric=metric, band=band
-        )
-        if d is not None and d.size:
-            collected.append(d)
-    if not collected:
-        return None, None
-    flat = np.concatenate(collected)
-    if in_log_space:
-        flat = np.log10(np.maximum(flat.astype(np.float64), 1e-30))
-    vmin = float(np.percentile(flat, 5))
-    vmax = float(np.percentile(flat, 95))
-    if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
-        vmin, vmax = float(np.min(flat)), float(np.max(flat))
-        if vmax <= vmin:
-            vmax = vmin + 1e-6
-    return vmin, vmax
+# Re-export spatial helpers (implementations in spatial_*.py — avoids partial edits to plots.py)
+from src.spatial_frames import compute_spatial_frame_values  # noqa: E402
+from src.spatial_limits import spatial_topomap_value_limits  # noqa: E402

@@ -1,7 +1,7 @@
 """
 MEG Seizure Explorer — seizure-focused MEG exploratory tool.
 Load FIF or demo data, sliding windows, heuristic features, ranking,
-comparison workflow, time–frequency, topomap, spatial dynamics, and export.
+comparison workflow, time–frequency, topomap, 3D sensors, spatial dynamics, and export.
 """
 
 import sys
@@ -30,10 +30,13 @@ from src.plots import (
     plot_embedding,
     plot_spectrogram,
     compute_topomap_data,
+    compute_sensor_activity_3d,
     plot_topomap_plotly,
-    compute_spatial_frame_values,
-    spatial_topomap_value_limits,
+    plot_sensors_3d_plotly,
 )
+from src.spatial_frames import compute_spatial_frame_values
+from src.spatial_prep import prepare_spatial_source
+from src.spatial_limits import spatial_topomap_value_limits
 from src.methods import METHODS_SECTION
 
 # Passed explicitly so Streamlit does not route Plotly options through deprecated **kwargs.
@@ -162,13 +165,14 @@ end_c = min(end_c, max_t)
 meta = get_metadata(raw, filename=name)
 
 # ----- Tabs -----
-tab_overview, tab_compare, tab_raw, tab_spectral, tab_tf, tab_topomap, tab_spatial, tab_embed = st.tabs([
+tab_overview, tab_compare, tab_raw, tab_spectral, tab_tf, tab_topomap, tab_3d, tab_spatial, tab_embed = st.tabs([
     "Overview",
     "Compare windows",
     "Raw traces",
     "Spectral",
     "Time–frequency",
     "Topomap",
+    "3D sensors",
     "Spatial dynamics",
     "Embedding",
 ])
@@ -302,12 +306,52 @@ with tab_topomap:
     else:
         st.info("Sensor locations not available for this recording; topomap skipped.")
 
+# ----- 3D sensor helmet (interactive, same band as topomap) -----
+with tab_3d:
+    st.subheader(f"3D sensor view — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
+    st.caption(
+        "**Physical MEG sensor positions** from the FIF (meters, head-related coordinates), colored by **theta (4–8 Hz) band power**. "
+        "Drag to rotate, scroll to zoom. This is **not** a cortical brain surface (no MRI mesh or source localization)."
+    )
+    with st.expander("What this is / isn’t", expanded=False):
+        st.markdown(
+            """
+- **Is:** A 3D scatter plot of coil locations with the same PSD-based power used in the **Topomap** tab.
+- **Is not:** Activity painted on the brain; getting that needs forward/inverse models and typically an anatomical MRI.
+- **Requires:** Channel positions in the FIF (same as topomap); demo synthetic data has no 3D layout.
+            """
+        )
+    if meta.get("sensor_locations_present"):
+        p3, xyz3, names3 = compute_sensor_activity_3d(raw, start_s, end_s, band=(4.0, 8.0), ch_type="mag")
+        if p3 is not None and xyz3 is not None and names3:
+            fig_3d = plot_sensors_3d_plotly(
+                p3,
+                xyz3,
+                names3,
+                title="Theta (4–8 Hz) band power — magnetometers (3D)",
+            )
+            st.plotly_chart(fig_3d, width="stretch", config=_PLOTLY_CONFIG)
+        else:
+            p3, xyz3, names3 = compute_sensor_activity_3d(raw, start_s, end_s, band=(4.0, 8.0), ch_type="grad")
+            if p3 is not None and xyz3 is not None and names3:
+                fig_3d = plot_sensors_3d_plotly(
+                    p3,
+                    xyz3,
+                    names3,
+                    title="Theta (4–8 Hz) band power — gradiometers (3D)",
+                )
+                st.plotly_chart(fig_3d, width="stretch", config=_PLOTLY_CONFIG)
+            else:
+                st.info("Could not build a 3D sensor view (missing layout or 3D positions in the file).")
+    else:
+        st.info("Sensor locations not available; 3D sensor view skipped.")
+
 # ----- Spatial dynamics (time-scrubbable sensor-space heatmap) -----
 with tab_spatial:
     st.subheader(f"Spatial activity over time — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
     st.caption(
         "Interactive Plotly map (hover, zoom, pan). **Sensor-space** field strength from a short time slice; colors use **log₁₀ RMS** for contrast. "
-        "Not a cortical source image."
+        "Not a cortical source image. Changing **time** only re-crops the window (fast); changing **frame length** or **metric** re-runs filtering once."
     )
     with st.expander("Assumptions & limitations", expanded=False):
         st.markdown(
@@ -386,16 +430,52 @@ with tab_spatial:
                 key="spatial_time_slider",
             )
 
-        zmin_l, zmax_l = spatial_topomap_value_limits(
-            raw,
-            start_s,
-            end_s,
-            frame_sec,
-            ch_type=ch_type_sp,
-            metric=metric_key,
-            band=band_sp,
-            in_log_space=True,
+        # One filter over the window + cached zlim; slider only crops short segments (fast).
+        _prep_key = (
+            selected_idx,
+            round(start_s, 4),
+            round(end_s, 4),
+            round(frame_sec, 5),
+            metric_key,
+            ch_type_sp,
         )
+        _cache = st.session_state.get("spatial_fast_cache")
+        if _cache is None or _cache.get("key") != _prep_key:
+            _prepared = prepare_spatial_source(
+                raw, start_s, end_s, ch_type_sp, metric_key, band_sp
+            )
+            if _prepared is not None:
+                zmin_l, zmax_l = spatial_topomap_value_limits(
+                    raw,
+                    start_s,
+                    end_s,
+                    frame_sec,
+                    ch_type=ch_type_sp,
+                    metric=metric_key,
+                    band=band_sp,
+                    in_log_space=True,
+                    prepared=_prepared,
+                )
+            else:
+                zmin_l, zmax_l = spatial_topomap_value_limits(
+                    raw,
+                    start_s,
+                    end_s,
+                    frame_sec,
+                    ch_type=ch_type_sp,
+                    metric=metric_key,
+                    band=band_sp,
+                    in_log_space=True,
+                )
+            st.session_state["spatial_fast_cache"] = {
+                "key": _prep_key,
+                "prepared": _prepared,
+                "zlim": (zmin_l, zmax_l),
+            }
+        else:
+            _prepared = _cache["prepared"]
+            zmin_l, zmax_l = _cache["zlim"]
+
         d_sp, pos_sp, names_sp = compute_spatial_frame_values(
             raw,
             t_center_val,
@@ -403,6 +483,8 @@ with tab_spatial:
             ch_type=ch_type_sp,
             metric=metric_key,
             band=band_sp,
+            prepared=_prepared,
+            win_start=start_s if _prepared is not None else None,
         )
         if d_sp is None or pos_sp is None or not names_sp:
             st.warning(

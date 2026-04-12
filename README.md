@@ -1,6 +1,6 @@
 # MEG Seizure Explorer
 
-Seizure-focused exploratory MEG visualization tool. Load a FIF file (or use demo data), split into sliding windows, compute heuristic features, rank windows by a simple suspiciousness score, and compare suspicious vs baseline windows with raw traces, PSD, time–frequency, topomaps, and PCA embedding.
+Seizure-focused exploratory MEG visualization tool. Load a FIF file (or use demo data), split into sliding windows, compute heuristic features, rank windows by a simple suspiciousness score, and compare suspicious vs baseline windows with raw traces, PSD, time–frequency, 2D/3D sensor views, topomaps, and PCA embedding.
 
 ## Setup
 
@@ -30,6 +30,7 @@ The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is a
 - **Spectral:** Mean PSD for the selected window.
 - **Time–frequency:** Spectrogram for the selected window (mean over first MEG mag channels).
 - **Topomap:** Interactive Plotly topomap of theta (4–8 Hz) band power (hover, zoom, pan) with color bar and log-scaled power for contrast; otherwise a short message when positions are missing.
+- **3D sensors:** Interactive Plotly **3D scatter** of MEG coil locations from the FIF, colored by the same theta-band power as Topomap (rotate/zoom). Not a cortical brain mesh—no source imaging.
 - **Spatial dynamics:** Interactive Plotly **sensor-space** map with a time slider inside the selected window; **log₁₀ RMS** scaling and window-wide percentile limits for contrast. Hover/zoom/pan like the Topomap tab. Skipped when positions or layout are unavailable.
 - **Embedding:** 2D PCA of windows colored by score; red = suspicious, blue = comparison.
 
@@ -37,6 +38,7 @@ The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is a
 
 - `app/streamlit_app.py` — Streamlit entrypoint and UI
 - `src/` — Data loading, windowing, features, scoring, embedding, metadata, plotting, methods text
+- `src/spatial_frames.py`, `src/spatial_limits.py`, `src/spatial_prep.py` — Spatial dynamics helpers (keep these files together when syncing)
 - `README.md`, `requirements.txt`
 
 ## Data
@@ -58,6 +60,6 @@ This creates synthetic FIFs under `data/meg_data/St-Luke_MEGrawdata/` and option
 ## Scope
 
 - FIF loading, metadata, sliding windows, per-window features (RMS, variance, kurtosis, line length), suspiciousness score and ranking
-- Comparison workflow (suspicious vs baseline), raw traces, PSD, time–frequency spectrogram, MEG band-power topomap (when sensor layout exists), time-scrubbable sensor-space spatial map (when layout exists), 2D PCA embedding
+- Comparison workflow (suspicious vs baseline), raw traces, PSD, time–frequency spectrogram, MEG band-power topomap, interactive 3D sensor scatter (when 3D positions exist), time-scrubbable sensor-space spatial map, 2D PCA embedding
 - Export: full feature table CSV, selected-window summary CSV, optional PNG export of PSD/embedding (with kaleido)
 - No EDF support, no source localization, no seizure detection or classification
