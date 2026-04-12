@@ -38,7 +38,6 @@ The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is a
 
 - `app/streamlit_app.py` — Streamlit entrypoint and UI
 - `src/` — Data loading, windowing, features, scoring, embedding, metadata, plotting, methods text
-- `src/spatial_frames.py`, `src/spatial_limits.py`, `src/spatial_prep.py` — Spatial dynamics helpers (keep these files together when syncing)
 - `README.md`, `requirements.txt`
 
 ## Data

@@ -33,10 +33,10 @@ from src.plots import (
     compute_sensor_activity_3d,
     plot_topomap_plotly,
     plot_sensors_3d_plotly,
+    prepare_spatial_source,
+    compute_spatial_frame_values,
+    spatial_topomap_value_limits,
 )
-from src.spatial_frames import compute_spatial_frame_values
-from src.spatial_prep import prepare_spatial_source
-from src.spatial_limits import spatial_topomap_value_limits
 from src.methods import METHODS_SECTION
 
 # Passed explicitly so Streamlit does not route Plotly options through deprecated **kwargs.
