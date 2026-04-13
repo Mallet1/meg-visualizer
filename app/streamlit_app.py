@@ -36,11 +36,93 @@ from src.plots import (
     prepare_spatial_source,
     compute_spatial_frame_values,
     spatial_topomap_value_limits,
+    psd_topomap_value_limits,
 )
 from src.methods import METHODS_SECTION
 
 # Passed explicitly so Streamlit does not route Plotly options through deprecated **kwargs.
 _PLOTLY_CONFIG = {"displayModeBar": True, "scrollZoom": True, "responsive": True}
+
+
+def _frame_and_time_slider(key_prefix: str, start_s: float, end_s: float, sfreq: float) -> tuple:
+    """Frame length + time handle within [start_s, end_s], matching Spatial dynamics tab."""
+    win_dur = end_s - start_s
+    frame_ms_choice = st.select_slider(
+        "Frame length (analysis window around the time handle)",
+        options=[50, 100, 200, 500],
+        value=100,
+        key=f"{key_prefix}_frame_ms",
+    )
+    frame_sec = frame_ms_choice / 1000.0
+    min_half = max(2.0 / sfreq, 1e-4)
+    if frame_sec >= win_dur:
+        frame_sec = max(min_half * 4, win_dur * 0.25)
+        st.caption(
+            f"The selected analysis window is shorter than the requested frame; using **{frame_sec * 1000:.0f} ms** frames instead."
+        )
+    frame_sec = min(frame_sec, max(win_dur - 2 * min_half, min_half * 4))
+
+    t_lo = start_s + frame_sec / 2.0
+    t_hi = end_s - frame_sec / 2.0
+    if t_hi <= t_lo:
+        st.caption(
+            "Window is very short relative to the frame length; the plot uses a single centered time (drag has no effect)."
+        )
+        t_center_val = (start_s + end_s) / 2.0
+    else:
+        step = max(0.01, win_dur / 200.0)
+        mid = (t_lo + t_hi) / 2.0
+        t_center_val = st.slider(
+            "Time (s) within the selected window — drag to see pattern evolve",
+            min_value=float(t_lo),
+            max_value=float(t_hi),
+            value=float(mid),
+            step=float(step),
+            key=f"{key_prefix}_time_slider",
+        )
+    return frame_sec, t_center_val
+
+
+def _frame_and_time_slider_psd(key_prefix: str, start_s: float, end_s: float, sfreq: float) -> tuple:
+    """
+    Same pattern as _frame_and_time_slider, but frame presets are longer: Welch PSD in a band
+    (e.g. 4–8 Hz) needs enough samples for frequency resolution; sub-~250 ms segments often fail.
+    """
+    win_dur = end_s - start_s
+    frame_ms_choice = st.select_slider(
+        "Frame length (analysis window around the time handle)",
+        options=[500, 1000, 2000, 4000],
+        value=1000,
+        key=f"{key_prefix}_frame_ms",
+    )
+    frame_sec = frame_ms_choice / 1000.0
+    min_half = max(2.0 / sfreq, 1e-4)
+    if frame_sec >= win_dur:
+        frame_sec = max(min_half * 4, win_dur * 0.25)
+        st.caption(
+            f"The selected analysis window is shorter than the requested frame; using **{frame_sec * 1000:.0f} ms** frames instead."
+        )
+    frame_sec = min(frame_sec, max(win_dur - 2 * min_half, min_half * 4))
+
+    t_lo = start_s + frame_sec / 2.0
+    t_hi = end_s - frame_sec / 2.0
+    if t_hi <= t_lo:
+        st.caption(
+            "Window is very short relative to the frame length; the plot uses a single centered time (drag has no effect)."
+        )
+        t_center_val = (start_s + end_s) / 2.0
+    else:
+        step = max(0.01, win_dur / 200.0)
+        mid = (t_lo + t_hi) / 2.0
+        t_center_val = st.slider(
+            "Time (s) within the selected window — drag to see pattern evolve",
+            min_value=float(t_lo),
+            max_value=float(t_hi),
+            value=float(mid),
+            step=float(step),
+            key=f"{key_prefix}_time_slider",
+        )
+    return frame_sec, t_center_val
 
 
 def _get_raw_and_name():
@@ -276,33 +358,87 @@ with tab_tf:
 
 # ----- Topomap -----
 with tab_topomap:
-    st.subheader(f"Topographic summary — window {selected_idx}")
+    st.subheader(f"Topographic summary — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
     st.caption(
         "Interactive Plotly map: **hover** sensors for channel name and power, **scroll** to zoom, **drag** to pan, "
-        "**double-click** to reset. Colors use **log₁₀** of mean theta-band PSD (T²/Hz) for readable contrast."
+        "**double-click** to reset. Colors use **log₁₀** of mean theta-band PSD (T²/Hz) for readable contrast. "
+        "Changing **time** only re-crops the window (fast); changing **frame length** re-prepares the segment once."
     )
+    band_theta = (4.0, 8.0)
     if meta.get("sensor_locations_present"):
-        data_topo, pos_topo, names_topo = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="mag")
+        sfreq_topo = raw.info["sfreq"]
+        n_mag_topo = len(mne.pick_types(raw.info, meg="mag", exclude=[]))
+        n_grad_topo = len(mne.pick_types(raw.info, meg="grad", exclude=[]))
+        frame_sec_topo, t_center_topo = _frame_and_time_slider_psd("topo_psd", start_s, end_s, sfreq_topo)
+        st.caption(
+            "Theta PSD needs a **longer frame** than the spatial RMS map (Welch frequency resolution). "
+            f"Color limits: **5th–95th percentile** of log₁₀(theta PSD) over time samples in this window. "
+            f"Frame **{frame_sec_topo * 1000:.0f} ms** · t = **{t_center_topo:.2f} s**."
+        )
+
+        def _topomap_one(ch_type: str):
+            prep = prepare_spatial_source(raw, start_s, end_s, ch_type, "rms", (1.0, 40.0))
+            _prep_key = (
+                selected_idx,
+                round(start_s, 4),
+                round(end_s, 4),
+                round(frame_sec_topo, 5),
+                "psd_theta",
+                ch_type,
+            )
+            _cache = st.session_state.get("topomap_psd_fast_cache")
+            if _cache is None or _cache.get("key") != _prep_key:
+                z1, z2 = psd_topomap_value_limits(
+                    raw,
+                    start_s,
+                    end_s,
+                    frame_sec_topo,
+                    band=band_theta,
+                    ch_type=ch_type,
+                    prepared=prep,
+                )
+                st.session_state["topomap_psd_fast_cache"] = {"key": _prep_key, "zlim": (z1, z2)}
+            else:
+                z1, z2 = _cache["zlim"]
+            data_t, pos_t, names_t = compute_topomap_data(
+                raw,
+                start_s,
+                end_s,
+                band=band_theta,
+                ch_type=ch_type,
+                t_center=t_center_topo,
+                frame_sec=frame_sec_topo,
+                prepared=prep,
+                win_start=start_s if prep is not None else None,
+            )
+            return data_t, pos_t, names_t, z1, z2
+
+        data_topo, pos_topo, names_topo, zmin_t, zmax_t = None, None, None, None, None
+        title_topo = ""
+        if n_mag_topo > 0:
+            data_topo, pos_topo, names_topo, zmin_t, zmax_t = _topomap_one("mag")
+            if data_topo is not None and pos_topo is not None and names_topo:
+                title_topo = "Theta (4–8 Hz) band power — magnetometers"
+        if (data_topo is None or pos_topo is None or not names_topo) and n_grad_topo > 0:
+            data_topo, pos_topo, names_topo, zmin_t, zmax_t = _topomap_one("grad")
+            if data_topo is not None and pos_topo is not None and names_topo:
+                title_topo = "Theta (4–8 Hz) band power — gradiometers"
+
         if data_topo is not None and pos_topo is not None and names_topo:
+            zlim_t = (zmin_t, zmax_t) if zmin_t is not None and zmax_t is not None else None
             fig_topo = plot_topomap_plotly(
                 data_topo,
                 pos_topo,
                 names_topo,
-                title="Theta (4–8 Hz) band power — magnetometers",
+                title=title_topo,
+                zlim_plot=zlim_t,
+                cbar_title="log₁₀ power<br>(T²/Hz), 4–8 Hz",
             )
             st.plotly_chart(fig_topo, width="stretch", config=_PLOTLY_CONFIG)
+        elif n_mag_topo == 0 and n_grad_topo == 0:
+            st.info("No MEG magnetometer or gradiometer channels found; topomap skipped.")
         else:
-            data_topo, pos_topo, names_topo = compute_topomap_data(raw, start_s, end_s, band=(4.0, 8.0), ch_type="grad")
-            if data_topo is not None and pos_topo is not None and names_topo:
-                fig_topo = plot_topomap_plotly(
-                    data_topo,
-                    pos_topo,
-                    names_topo,
-                    title="Theta (4–8 Hz) band power — gradiometers",
-                )
-                st.plotly_chart(fig_topo, width="stretch", config=_PLOTLY_CONFIG)
-            else:
-                st.info("Could not build sensor layout for topomap (missing or incompatible channel positions).")
+            st.info("Could not build sensor layout for topomap (missing or incompatible channel positions).")
     else:
         st.info("Sensor locations not available for this recording; topomap skipped.")
 
@@ -311,7 +447,8 @@ with tab_3d:
     st.subheader(f"3D sensor view — window {selected_idx} ({start_s:.1f}–{end_s:.1f} s)")
     st.caption(
         "**Physical MEG sensor positions** from the FIF (meters, head-related coordinates), colored by **theta (4–8 Hz) band power**. "
-        "Drag to rotate, scroll to zoom. This is **not** a cortical brain surface (no MRI mesh or source localization)."
+        "Drag to rotate, scroll to zoom. This is **not** a cortical brain surface (no MRI mesh or source localization). "
+        "Changing **time** only re-crops the window (fast); changing **frame length** re-prepares the segment once."
     )
     with st.expander("What this is / isn’t", expanded=False):
         st.markdown(
@@ -321,28 +458,80 @@ with tab_3d:
 - **Requires:** Channel positions in the FIF (same as topomap); demo synthetic data has no 3D layout.
             """
         )
+    band_3d = (4.0, 8.0)
     if meta.get("sensor_locations_present"):
-        p3, xyz3, names3 = compute_sensor_activity_3d(raw, start_s, end_s, band=(4.0, 8.0), ch_type="mag")
+        sfreq_3d = raw.info["sfreq"]
+        n_mag_3d = len(mne.pick_types(raw.info, meg="mag", exclude=[]))
+        n_grad_3d = len(mne.pick_types(raw.info, meg="grad", exclude=[]))
+        frame_sec_3d, t_center_3d = _frame_and_time_slider_psd("s3d_psd", start_s, end_s, sfreq_3d)
+        st.caption(
+            "Theta PSD needs a **longer frame** than the spatial RMS map (Welch frequency resolution). "
+            f"Color limits: **5th–95th percentile** of log₁₀(theta PSD) over time samples in this window. "
+            f"Frame **{frame_sec_3d * 1000:.0f} ms** · t = **{t_center_3d:.2f} s**."
+        )
+
+        def _sensor3d_one(ch_type: str):
+            prep = prepare_spatial_source(raw, start_s, end_s, ch_type, "rms", (1.0, 40.0))
+            _prep_key = (
+                selected_idx,
+                round(start_s, 4),
+                round(end_s, 4),
+                round(frame_sec_3d, 5),
+                "psd_theta_3d",
+                ch_type,
+            )
+            _cache = st.session_state.get("sensor3d_psd_fast_cache")
+            if _cache is None or _cache.get("key") != _prep_key:
+                z1, z2 = psd_topomap_value_limits(
+                    raw,
+                    start_s,
+                    end_s,
+                    frame_sec_3d,
+                    band=band_3d,
+                    ch_type=ch_type,
+                    prepared=prep,
+                )
+                st.session_state["sensor3d_psd_fast_cache"] = {"key": _prep_key, "zlim": (z1, z2)}
+            else:
+                z1, z2 = _cache["zlim"]
+            p_t, xyz_t, names_t = compute_sensor_activity_3d(
+                raw,
+                start_s,
+                end_s,
+                band=band_3d,
+                ch_type=ch_type,
+                t_center=t_center_3d,
+                frame_sec=frame_sec_3d,
+                prepared=prep,
+                win_start=start_s if prep is not None else None,
+            )
+            return p_t, xyz_t, names_t, z1, z2
+
+        p3, xyz3, names3, z3_min, z3_max = None, None, None, None, None
+        title_3d = ""
+        if n_mag_3d > 0:
+            p3, xyz3, names3, z3_min, z3_max = _sensor3d_one("mag")
+            if p3 is not None and xyz3 is not None and names3:
+                title_3d = "Theta (4–8 Hz) band power — magnetometers (3D)"
+        if (p3 is None or xyz3 is None or not names3) and n_grad_3d > 0:
+            p3, xyz3, names3, z3_min, z3_max = _sensor3d_one("grad")
+            if p3 is not None and xyz3 is not None and names3:
+                title_3d = "Theta (4–8 Hz) band power — gradiometers (3D)"
+
         if p3 is not None and xyz3 is not None and names3:
+            zlim_3d = (z3_min, z3_max) if z3_min is not None and z3_max is not None else None
             fig_3d = plot_sensors_3d_plotly(
                 p3,
                 xyz3,
                 names3,
-                title="Theta (4–8 Hz) band power — magnetometers (3D)",
+                title=title_3d,
+                zlim_plot=zlim_3d,
             )
             st.plotly_chart(fig_3d, width="stretch", config=_PLOTLY_CONFIG)
+        elif n_mag_3d == 0 and n_grad_3d == 0:
+            st.info("No MEG magnetometer or gradiometer channels found; 3D sensor view skipped.")
         else:
-            p3, xyz3, names3 = compute_sensor_activity_3d(raw, start_s, end_s, band=(4.0, 8.0), ch_type="grad")
-            if p3 is not None and xyz3 is not None and names3:
-                fig_3d = plot_sensors_3d_plotly(
-                    p3,
-                    xyz3,
-                    names3,
-                    title="Theta (4–8 Hz) band power — gradiometers (3D)",
-                )
-                st.plotly_chart(fig_3d, width="stretch", config=_PLOTLY_CONFIG)
-            else:
-                st.info("Could not build a 3D sensor view (missing layout or 3D positions in the file).")
+            st.info("Could not build a 3D sensor view (missing layout or 3D positions in the file).")
     else:
         st.info("Sensor locations not available; 3D sensor view skipped.")
 

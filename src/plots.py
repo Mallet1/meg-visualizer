@@ -201,16 +201,56 @@ def plot_spectrogram(
     return fig
 
 
+def _segment_raw_for_time_frame(
+    raw: "mne.io.Raw",
+    picks: np.ndarray,
+    t_center: float,
+    frame_sec: float,
+    prepared: Optional["mne.io.Raw"] = None,
+    win_start: Optional[float] = None,
+) -> Optional["mne.io.Raw"]:
+    """Crop to a short slice around ``t_center`` (recording seconds). Used for PSD topomap/3D."""
+    if frame_sec <= 0:
+        return None
+    half = frame_sec / 2.0
+    if prepared is not None and win_start is not None:
+        t_rel = t_center - win_start
+        t0 = max(0.0, t_rel - half)
+        t1 = min(float(prepared.times[-1]), t_rel + half)
+        if t1 - t0 < 1.0 / prepared.info["sfreq"]:
+            return None
+        seg = prepared.copy().crop(tmin=t0, tmax=t1)
+        seg.load_data()
+        return seg
+    t0 = max(float(raw.times[0]), t_center - half)
+    t1 = min(float(raw.times[-1]), t_center + half)
+    if t1 - t0 < 1.0 / raw.info["sfreq"]:
+        return None
+    raw_seg = raw.copy().crop(tmin=t0, tmax=t1)
+    raw_seg.pick(picks)
+    raw_seg.load_data()
+    return raw_seg
+
+
 def compute_topomap_data(
     raw: "mne.io.Raw",
     start: float,
     end: float,
     band: tuple = (4.0, 8.0),
     ch_type: str = "mag",
+    *,
+    t_center: Optional[float] = None,
+    frame_sec: Optional[float] = None,
+    prepared: Optional["mne.io.Raw"] = None,
+    win_start: Optional[float] = None,
 ) -> tuple:
     """
     Compute band power per channel for topomap.
     Returns (data_1d, pos_2d, ch_names) or (None, None, None) if layout unavailable.
+
+    If ``t_center`` and ``frame_sec`` are set, PSD is computed on that short slice only
+    (optionally from ``prepared`` = window cropped once + picks, with ``win_start``).
+    Otherwise PSD uses the full interval [start, end] (original behavior).
     """
     try:
         layout = mne.find_layout(raw.info, ch_type=ch_type)
@@ -221,10 +261,18 @@ def compute_topomap_data(
     picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
     if len(picks) == 0:
         return None, None, None
-    raw_seg = raw.copy().crop(tmin=start, tmax=end)
-    raw_seg.pick(picks)
+
+    if t_center is not None and frame_sec is not None:
+        raw_seg = _segment_raw_for_time_frame(
+            raw, picks, float(t_center), float(frame_sec), prepared, win_start
+        )
+        if raw_seg is None:
+            return None, None, None
+    else:
+        raw_seg = raw.copy().crop(tmin=start, tmax=end)
+        raw_seg.pick(picks)
+
     psd = raw_seg.compute_psd(fmin=band[0], fmax=band[1], verbose=False)
-    freqs = psd.freqs
     power = np.mean(psd.get_data(), axis=1)  # (n_ch,)
     ch_names = raw_seg.ch_names
     pos = []
@@ -247,6 +295,11 @@ def compute_sensor_activity_3d(
     end: float,
     band: tuple = (4.0, 8.0),
     ch_type: str = "mag",
+    *,
+    t_center: Optional[float] = None,
+    frame_sec: Optional[float] = None,
+    prepared: Optional["mne.io.Raw"] = None,
+    win_start: Optional[float] = None,
 ) -> tuple:
     """
     Band-limited PSD per sensor (same as 2D topomap) with 3D positions from the FIF.
@@ -254,6 +307,9 @@ def compute_sensor_activity_3d(
     Positions are coil locations in **meters** in the head-related coordinate frame
     stored in the file (typical Neuromag/Elekta FIF). This is a **sensor helmet**, not
     a cortical mesh.
+
+    Optional ``t_center`` / ``frame_sec`` / ``prepared`` / ``win_start``: same semantics
+    as :func:`compute_topomap_data`.
 
     Returns (power_1d, pos_xyz (n, 3), names) or (None, None, None).
     """
@@ -266,8 +322,17 @@ def compute_sensor_activity_3d(
     picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
     if len(picks) == 0:
         return None, None, None
-    raw_seg = raw.copy().crop(tmin=start, tmax=end)
-    raw_seg.pick(picks)
+
+    if t_center is not None and frame_sec is not None:
+        raw_seg = _segment_raw_for_time_frame(
+            raw, picks, float(t_center), float(frame_sec), prepared, win_start
+        )
+        if raw_seg is None:
+            return None, None, None
+    else:
+        raw_seg = raw.copy().crop(tmin=start, tmax=end)
+        raw_seg.pick(picks)
+
     psd = raw_seg.compute_psd(fmin=band[0], fmax=band[1], verbose=False)
     power = np.mean(psd.get_data(), axis=1)
     ch_names = raw_seg.ch_names
@@ -292,6 +357,52 @@ def compute_sensor_activity_3d(
     return np.array(vals, dtype=np.float64), np.array(pts, dtype=np.float64), names_out
 
 
+def psd_topomap_value_limits(
+    raw: "mne.io.Raw",
+    win_start: float,
+    win_end: float,
+    frame_sec: float,
+    band: tuple = (4.0, 8.0),
+    ch_type: str = "mag",
+    n_samples: int = 12,
+    prepared: Optional["mne.io.Raw"] = None,
+) -> tuple:
+    """Log₁₀ color limits (5th–95th percentile) from PSD samples across the window."""
+    margin = frame_sec / 2.0 + 1.0 / raw.info["sfreq"]
+    lo = win_start + margin
+    hi = win_end - margin
+    if hi <= lo:
+        centers = np.array([(win_start + win_end) / 2.0])
+    else:
+        centers = np.linspace(lo, hi, min(n_samples, max(3, int((hi - lo) * raw.info["sfreq"] / 50))))
+
+    collected = []
+    for tc in centers:
+        d, _, _ = compute_topomap_data(
+            raw,
+            win_start,
+            win_end,
+            band=band,
+            ch_type=ch_type,
+            t_center=float(tc),
+            frame_sec=frame_sec,
+            prepared=prepared,
+            win_start=win_start if prepared is not None else None,
+        )
+        if d is not None and d.size:
+            collected.append(np.log10(np.maximum(d.astype(np.float64), 1e-30)))
+    if not collected:
+        return None, None
+    flat = np.concatenate(collected)
+    vmin = float(np.percentile(flat, 5))
+    vmax = float(np.percentile(flat, 95))
+    if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+        vmin, vmax = float(np.min(flat)), float(np.max(flat))
+        if vmax <= vmin:
+            vmax = vmin + 1e-6
+    return vmin, vmax
+
+
 def plot_sensors_3d_plotly(
     power: np.ndarray,
     pos_xyz: np.ndarray,
@@ -299,8 +410,12 @@ def plot_sensors_3d_plotly(
     title: str = "MEG sensors (3D)",
     *,
     use_log10: bool = True,
+    zlim_plot: tuple = None,
 ) -> go.Figure:
-    """Interactive 3D scatter: sensor positions colored by band power."""
+    """Interactive 3D scatter: sensor positions colored by band power.
+
+    ``zlim_plot``: optional (zmin, zmax) in the same units as plotted colors (log₁₀ if use_log10).
+    """
     raw_vals = np.asarray(power, dtype=np.float64)
     pos = np.asarray(pos_xyz, dtype=np.float64)
     if pos.shape[0] != len(raw_vals) or pos.shape[1] != 3:
@@ -313,12 +428,17 @@ def plot_sensors_3d_plotly(
         plot_vals = raw_vals
         cbar_title = "Power (T²/Hz)"
 
-    zmin = float(np.percentile(plot_vals, 5))
-    zmax = float(np.percentile(plot_vals, 95))
-    if zmax <= zmin:
-        zmin, zmax = float(plot_vals.min()), float(plot_vals.max())
+    if zlim_plot is not None and len(zlim_plot) == 2:
+        zmin, zmax = float(zlim_plot[0]), float(zlim_plot[1])
+        if not np.isfinite(zmin) or not np.isfinite(zmax) or zmax <= zmin:
+            zlim_plot = None
+    if zlim_plot is None:
+        zmin = float(np.percentile(plot_vals, 5))
+        zmax = float(np.percentile(plot_vals, 95))
         if zmax <= zmin:
-            zmax = zmin + 1e-6
+            zmin, zmax = float(plot_vals.min()), float(plot_vals.max())
+            if zmax <= zmin:
+                zmax = zmin + 1e-6
 
     fig = go.Figure(
         data=[
