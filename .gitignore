@@ -16,8 +16,6 @@ data/mne_data/MNE-sample-data/MEG/*
 !data/mne_data/MNE-sample-data/MEG/sample/
 data/mne_data/MNE-sample-data/MEG/sample/*
 *.fif
-!data/mne_data/MNE-sample-data/MEG/sample/sample_audvis_raw.fif
-
 
 snapshot*.png
 .playwright-mcp
