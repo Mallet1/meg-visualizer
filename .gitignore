@@ -7,14 +7,6 @@ __pycache__/
 
 # Ignore all under data/ except the bundled sample FIF (git cannot un-ignore inside an ignored parent; use data/* + negations).
 data/*
-!data/mne_data/
-data/mne_data/*
-!data/mne_data/MNE-sample-data/
-data/mne_data/MNE-sample-data/*
-!data/mne_data/MNE-sample-data/MEG/
-data/mne_data/MNE-sample-data/MEG/*
-!data/mne_data/MNE-sample-data/MEG/sample/
-data/mne_data/MNE-sample-data/MEG/sample/*
 *.fif
 
 snapshot*.png
