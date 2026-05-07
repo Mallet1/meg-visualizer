@@ -14,8 +14,8 @@ For each window we compute four heuristic features (averaged across channels):
 **Suspiciousness score**  
 Each feature is z-scored across all windows. The suspiciousness score is the **mean of these z-scores**. Higher score means the window is relatively high in RMS, variance, kurtosis, and line length. Windows are ranked by this score (rank 1 = highest score). This is exploratory only: it does not detect seizures and is not validated for clinical use.
 
-**Spatial dynamics tab**  
-Shows an **interactive** (Plotly) interpolated sensor-space map for a short time slice within the selected window. Drag the **time slider** to move the slice through the window. Activity is **broadband RMS** or **band-pass (1–40 Hz) RMS** per sensor; the color scale uses **log₁₀(RMS)** with limits from percentiles of log-values sampled across the window (for usable contrast). This is **not** cortical source imaging.
+**Topomap tab**  
+Shows an **interactive** (Plotly) interpolated sensor-space map of **theta-band (4–8 Hz) PSD** for a short time slice within the selected window. **Frame length** and **time** sliders control the slice; colors use **log₁₀(power)** with limits from percentiles sampled across the window. This is **not** cortical source imaging.
 
 **3D sensors tab**  
 Shows **interactive** 3D positions of MEG coils from the FIF (meters, head-related coordinates), colored by the same **theta-band PSD** as the Topomap tab. Rotate/zoom with the mouse. This is a **sensor helmet**, not a reconstructed cortical surface (no MRI surface mesh, no minimum-norm / dSPM source map).

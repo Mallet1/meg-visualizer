@@ -1,6 +1,6 @@
 # MEG Seizure Explorer
 
-Seizure-focused exploratory MEG visualization tool. Load a FIF file (or use demo data), split into sliding windows, compute heuristic features, rank windows by a simple suspiciousness score, and compare suspicious vs baseline windows with raw traces, PSD, time–frequency, 2D/3D sensor views, topomaps, and PCA embedding.
+Seizure-focused exploratory MEG visualization tool. Load a FIF file (or use demo data), split into sliding windows, compute heuristic features, rank windows by a simple suspiciousness score, and compare suspicious vs baseline windows with PSD, time–frequency, 2D topomap, and interactive 3D sensor views.
 
 ## Setup
 
@@ -19,25 +19,21 @@ Optional: `pip install kaleido` to export plots as PNG from the Overview tab.
 streamlit run app/streamlit_app.py
 ```
 
-The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is available. With a file, upload it or type a path in **Or path to FIF file** and press **Enter** to load. Invalid paths show an error in the main area.
+The app opens in your browser. Use **Demo mode** (sidebar) when no FIF file is available. With a file, type a path in **Path to FIF file** and press **Enter** to load. Invalid paths show an error in the main area.
 
 ## Usage
 
-- **Sidebar — Window selection:** Set **Suspicious window** (rank 1 = highest score) and **Comparison / baseline window** (e.g. a low rank). These drive the Compare tab and the embedding highlight.
-- **Overview:** Metadata, expandable **Methods & limitations** text, ranked window table, recording summary, full feature table CSV download, selected-window summary CSV, and optional plot export (PSD or embedding as PNG if kaleido is installed).
+- **Sidebar — Window selection:** Set **Suspicious window** (rank 1 = highest score) and **Comparison / baseline window** (e.g. a low rank). These drive the Compare tab.
+- **Overview:** Ranked window table, full feature table CSV download, and optional PSD plot export as PNG if kaleido is installed.
 - **Compare windows:** Side-by-side view of suspicious vs comparison window: raw traces, PSD, and key feature values.
-- **Raw traces:** Multichannel raw for the selected (suspicious) window.
-- **Spectral:** Mean PSD for the selected window.
 - **Time–frequency:** Spectrogram for the selected window (mean over first MEG mag channels).
-- **Topomap:** Interactive Plotly topomap of theta (4–8 Hz) band power (hover, zoom, pan) with color bar and log-scaled power for contrast; otherwise a short message when positions are missing.
+- **Topomap:** Interactive Plotly topomap of theta (4–8 Hz) band power with frame length and time sliders within the selected window; log-scaled power for contrast. Skipped when positions or layout are unavailable.
 - **3D sensors:** Interactive Plotly **3D scatter** of MEG coil locations from the FIF, colored by the same theta-band power as Topomap (rotate/zoom). Not a cortical brain mesh—no source imaging.
-- **Spatial dynamics:** Interactive Plotly **sensor-space** map with a time slider inside the selected window; **log₁₀ RMS** scaling and window-wide percentile limits for contrast. Hover/zoom/pan like the Topomap tab. Skipped when positions or layout are unavailable.
-- **Embedding:** 2D PCA of windows colored by score; red = suspicious, blue = comparison.
 
 ## Project layout
 
 - `app/streamlit_app.py` — Streamlit entrypoint and UI
-- `src/` — Data loading, windowing, features, scoring, embedding, metadata, plotting, methods text
+- `src/` — Data loading, windowing, features, scoring, metadata, plotting, methods text
 - `README.md`, `requirements.txt`
 
 ## Data
@@ -59,6 +55,6 @@ This creates synthetic FIFs under `data/meg_data/St-Luke_MEGrawdata/` and option
 ## Scope
 
 - FIF loading, metadata, sliding windows, per-window features (RMS, variance, kurtosis, line length), suspiciousness score and ranking
-- Comparison workflow (suspicious vs baseline), raw traces, PSD, time–frequency spectrogram, MEG band-power topomap, interactive 3D sensor scatter (when 3D positions exist), time-scrubbable sensor-space spatial map, 2D PCA embedding
-- Export: full feature table CSV, selected-window summary CSV, optional PNG export of PSD/embedding (with kaleido)
+- Comparison workflow (suspicious vs baseline), PSD, time–frequency spectrogram, MEG band-power topomap, interactive 3D sensor scatter (when 3D positions exist)
+- Export: full feature table CSV, optional PNG export of PSD (with kaleido)
 - No EDF support, no source localization, no seizure detection or classification

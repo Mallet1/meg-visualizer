@@ -1,9 +1,8 @@
-"""Plotting helpers: raw traces, PSD, embedding, spectrogram, topomap, 3D sensors, spatial frames."""
+"""Plotting helpers: raw traces, PSD, spectrogram, topomap, 3D sensors."""
 
 from typing import Optional
 
 import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import mne
@@ -82,70 +81,6 @@ def plot_psd(
         xaxis_title="Frequency (Hz)",
         yaxis_title="Power (dB)",
         height=360,
-        margin=dict(t=48),
-    )
-    return fig
-
-
-def plot_embedding(
-    df: pd.DataFrame,
-    score_col: str = "score",
-    x_col: str = "pc1",
-    y_col: str = "pc2",
-    selected_idx: int = None,
-    comparison_idx: int = None,
-    title: str = "Window embedding (PCA)",
-) -> go.Figure:
-    """Scatter plot of windows in 2D; color by score. Highlight selected and optional comparison."""
-    fig = go.Figure()
-    if score_col not in df.columns:
-        df = df.copy()
-        df[score_col] = 0.0
-    scatter = go.Scatter(
-        x=df[x_col],
-        y=df[y_col],
-        mode="markers",
-        marker=dict(
-            size=8,
-            color=df[score_col],
-            colorscale="Viridis",
-            colorbar=dict(title="Score"),
-            line=dict(width=0.5, color="gray"),
-        ),
-        text=[f"Win {i}" for i in df.get("window_idx", range(len(df)))],
-        customdata=df.get("window_idx", np.arange(len(df))),
-        hovertemplate="Window %{customdata}<br>PC1: %{x:.3f}<br>PC2: %{y:.3f}<extra></extra>",
-        name="windows",
-    )
-    fig.add_trace(scatter)
-    if selected_idx is not None and selected_idx in df.get("window_idx", []).values:
-        row = df.loc[df["window_idx"] == selected_idx].iloc[0]
-        fig.add_trace(
-            go.Scatter(
-                x=[row[x_col]],
-                y=[row[y_col]],
-                mode="markers",
-                marker=dict(size=14, symbol="circle-open", line=dict(width=3, color="red")),
-                name="Suspicious",
-            )
-        )
-    if comparison_idx is not None and comparison_idx in df.get("window_idx", []).values:
-        row = df.loc[df["window_idx"] == comparison_idx].iloc[0]
-        fig.add_trace(
-            go.Scatter(
-                x=[row[x_col]],
-                y=[row[y_col]],
-                mode="markers",
-                marker=dict(size=14, symbol="circle-open", line=dict(width=3, color="blue")),
-                name="Comparison",
-            )
-        )
-    fig.update_layout(
-        title=dict(text=title, font=dict(size=14)),
-        xaxis_title="PC1",
-        yaxis_title="PC2",
-        height=480,
-        showlegend=True,
         margin=dict(t=48),
     )
     return fig
@@ -699,7 +634,7 @@ def plot_topomap_matplotlib(
     return fig
 
 
-# ----- Spatial dynamics (fast slider: filter window once, crop per time step) -----
+# ----- Topomap / 3D PSD time slices (crop window once, crop per frame) -----
 
 
 def prepare_spatial_source(
@@ -712,7 +647,7 @@ def prepare_spatial_source(
 ) -> Optional["mne.io.Raw"]:
     """
     Crop to the analysis window, pick channels, and (for band_rms) band-pass **once**.
-    The time slider then only crops short segments (no repeated FIR per frame).
+    Used for Topomap/3D: the time slider only crops short segments (no repeated FIR per frame).
     """
     try:
         layout = mne.find_layout(raw.info, ch_type=ch_type)
@@ -734,136 +669,3 @@ def prepare_spatial_source(
             verbose=False,
         )
     return seg
-
-
-def compute_spatial_frame_values(
-    raw: "mne.io.Raw",
-    t_center: float,
-    frame_sec: float,
-    ch_type: str = "mag",
-    metric: str = "rms",
-    band: tuple = (1.0, 40.0),
-    prepared: Optional["mne.io.Raw"] = None,
-    win_start: Optional[float] = None,
-) -> tuple:
-    """
-    Per-sensor RMS for a short slice. If ``prepared`` is set, ``win_start`` is the
-    recording time at the start of that segment; filtering is not repeated.
-    """
-    if frame_sec <= 0:
-        return None, None, None
-    half = frame_sec / 2.0
-
-    if prepared is not None and win_start is not None:
-        t_rel = t_center - win_start
-        t0 = max(0.0, t_rel - half)
-        t1 = min(float(prepared.times[-1]), t_rel + half)
-        if t1 - t0 < 1.0 / prepared.info["sfreq"]:
-            return None, None, None
-        try:
-            layout = mne.find_layout(prepared.info, ch_type=ch_type)
-            if layout is None:
-                return None, None, None
-        except Exception:
-            return None, None, None
-        raw_seg = prepared.copy().crop(tmin=t0, tmax=t1)
-        raw_seg.load_data()
-        data = raw_seg.get_data()
-        if data.shape[1] < 2:
-            return None, None, None
-    else:
-        t0 = max(float(raw.times[0]), t_center - half)
-        t1 = min(float(raw.times[-1]), t_center + half)
-        if t1 - t0 < 1.0 / raw.info["sfreq"]:
-            return None, None, None
-
-        try:
-            layout = mne.find_layout(raw.info, ch_type=ch_type)
-            if layout is None:
-                return None, None, None
-        except Exception:
-            return None, None, None
-
-        picks = mne.pick_types(raw.info, meg=ch_type, exclude=[])
-        if len(picks) == 0:
-            return None, None, None
-
-        raw_seg = raw.copy().crop(tmin=t0, tmax=t1)
-        raw_seg.pick(picks)
-        raw_seg.load_data()
-        data = raw_seg.get_data()
-        if data.shape[1] < 2:
-            return None, None, None
-
-        if metric == "band_rms":
-            raw_seg.filter(
-                l_freq=band[0],
-                h_freq=min(band[1], raw_seg.info["sfreq"] / 2.0 - 1.0),
-                fir_design="firwin",
-                verbose=False,
-            )
-            data = raw_seg.get_data()
-
-    vals = np.sqrt(np.mean(np.asarray(data, dtype=np.float64) ** 2, axis=1))
-    ch_names = raw_seg.ch_names
-    pos_list = []
-    val_list = []
-    names_plotted = []
-    for i, ch in enumerate(ch_names):
-        if ch in layout.names:
-            idx = layout.names.index(ch)
-            pos_list.append(layout.pos[idx])
-            val_list.append(vals[i])
-            names_plotted.append(ch)
-    if len(val_list) == 0:
-        return None, None, None
-    return np.array(val_list, dtype=np.float64), np.array(pos_list), names_plotted
-
-
-def spatial_topomap_value_limits(
-    raw: "mne.io.Raw",
-    win_start: float,
-    win_end: float,
-    frame_sec: float,
-    ch_type: str = "mag",
-    metric: str = "rms",
-    band: tuple = (1.0, 40.0),
-    n_samples: int = 12,
-    in_log_space: bool = False,
-    prepared: Optional["mne.io.Raw"] = None,
-) -> tuple:
-    """Percentile color limits over several time samples in the window (for stable z-scale)."""
-    margin = frame_sec / 2.0 + 1.0 / raw.info["sfreq"]
-    lo = win_start + margin
-    hi = win_end - margin
-    if hi <= lo:
-        centers = np.array([(win_start + win_end) / 2.0])
-    else:
-        centers = np.linspace(lo, hi, min(n_samples, max(3, int((hi - lo) * raw.info["sfreq"] / 50))))
-
-    collected = []
-    for tc in centers:
-        d, _, _ = compute_spatial_frame_values(
-            raw,
-            float(tc),
-            frame_sec,
-            ch_type=ch_type,
-            metric=metric,
-            band=band,
-            prepared=prepared,
-            win_start=win_start if prepared is not None else None,
-        )
-        if d is not None and d.size:
-            collected.append(d)
-    if not collected:
-        return None, None
-    flat = np.concatenate(collected)
-    if in_log_space:
-        flat = np.log10(np.maximum(flat.astype(np.float64), 1e-30))
-    vmin = float(np.percentile(flat, 5))
-    vmax = float(np.percentile(flat, 95))
-    if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
-        vmin, vmax = float(np.min(flat)), float(np.max(flat))
-        if vmax <= vmin:
-            vmax = vmin + 1e-6
-    return vmin, vmax
